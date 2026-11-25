@@ -43,6 +43,9 @@ namespace EvoLink.Connectors.Transformers
         [Description("Laisse l'entité inchangée lorsque la propriété est absente ou vide, au lieu de la mettre en échec.")]
         public bool IgnoreEmpty { get; set; }
 
+        [Description("Nombre de décimales du résultat (arrondi au plus loin de zéro, comme CAST(... AS decimal(p, n)) de SQL Server). Vide = pas d'arrondi.")]
+        public int? Decimals { get; set; }
+
         public override Task<Entity?> TransformAsync(Entity entity, JobContext context)
         {
             ConnectorGuard.Required(DisplayName, ("from", From));
@@ -64,7 +67,11 @@ namespace EvoLink.Connectors.Transformers
             var value = ValueConverter.ToDecimal(raw)
                 ?? throw new FormatException($"La valeur '{Helpers.Text(raw)}' de la propriété '{From}' n'est pas numérique.");
 
-            entity[string.IsNullOrWhiteSpace(To) ? From : To] = Compute(value);
+            if (Decimals is < 0 or > 28)
+                throw ConnectorGuard.Invalid(DisplayName, $"decimals doit être entre 0 et 28 (valeur : {Decimals}).");
+
+            var result = Compute(value);
+            entity[string.IsNullOrWhiteSpace(To) ? From : To] = Decimals is { } decimals ? Math.Round(result, decimals, MidpointRounding.AwayFromZero) : result;
 
             return Task.FromResult<Entity?>(entity);
         }

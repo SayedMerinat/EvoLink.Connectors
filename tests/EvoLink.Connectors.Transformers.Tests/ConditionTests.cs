@@ -130,7 +130,7 @@ namespace EvoLink.Connectors.Transformers.Tests
             string[] aliases =
             [
                 "arithmetic", "conditional", "if-then-else", "composite", "csv-lookup", "path-segment", "md5-hash", "file-info",
-                "aggregate", "regex-aggregate", "regex-extract",
+                "aggregate", "regex-aggregate", "regex-extract", "sort", "file-cleanup",
                 "arithmetic-condition", "date-condition", "file-size", "contains", "property-compare",
             ];
 

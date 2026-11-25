@@ -60,6 +60,26 @@ namespace EvoLink.Connectors.Transformers.Tests
 
             await Assert.ThrowsAsync<OrtolanConfigurationException>(() => transformer.ActOneAsync(Entity(("n", "1"))));
         }
+
+        [Theory]
+        // Same results as SQL Server: CAST(CAST(price AS decimal(10,2)) * 1.2 AS decimal(10,2)) (rounding half away from zero).
+        [InlineData("10.01", 12.01)]
+        [InlineData("10.0125", 12.02)]   // 12.015 -> 12.02
+        [InlineData("19.90", 23.88)]
+        [InlineData("-10.0125", -12.02)]
+        public async Task Decimals_RoundsHalfAwayFromZero(string value, double expected)
+        {
+            var transformer = FromJson<ArithmeticTransformer>("""{ "$type": "arithmetic", "from": "p", "to": "r", "operation": "Multiplication", "operand": 1.2, "decimals": 2 }""");
+
+            var entity = await transformer.TransformAsync(Entity(("p", value)));
+
+            Assert.Equal((decimal)expected, entity!["r"]);
+        }
+
+        [Fact]
+        public async Task Decimals_OutOfRange_IsAConfigurationError()
+            => await Assert.ThrowsAsync<OrtolanConfigurationException>(
+                () => new ArithmeticTransformer { From = "n", Operand = 1, Decimals = 29 }.ActOneAsync(Entity(("n", "1"))));
     }
 
     public class FlowTransformerTests
@@ -553,6 +573,63 @@ namespace EvoLink.Connectors.Transformers.Tests
         [Fact]
         public async Task Md5_MissingProperty_FailsTheEntity()
             => Assert.True((await new Md5HashTransformer { Properties = ["a", "x"], To = "h" }.ActOneAsync(Entity(("a", "1")))).IsFailed);
+
+        [Fact]
+        public async Task Md5_Utf16LE_Uppercase_Prefix_ReproducesTheSqlServerKey()
+        {
+            // productUID computed by SQL Server in CONCERTODOO (prod Concerto import):
+            // CONVERT(nvarchar(32), HASHBYTES('MD5', ManufacturerName + ManufacturerNumber), 2), on nvarchar columns.
+            var transformer = FromJson<Md5HashTransformer>("""
+                { "$type": "md5-hash", "properties": ["ManufacturerName", "ManufacturerNumber"], "to": "barcode",
+                  "encoding": "Utf16LE", "uppercase": true, "prefix": "EVO_" }
+                """);
+            var ascii = await transformer.TransformAsync(Entity(("ManufacturerName", "Apple"), ("ManufacturerNumber", "D6701Z/A")));
+            var accent = await transformer.TransformAsync(Entity(("ManufacturerName", "Voigtländer"), ("ManufacturerNumber", "100916")));
+
+            Assert.Equal("EVO_85A866AAEBEDF6F69D50580ECDD199F5", ascii!["barcode"]);
+            Assert.Equal("EVO_16807D29832A84B6876BD7EB9A76B4A6", accent!["barcode"]);
+            Assert.NotEqual(
+                (await new Md5HashTransformer { Properties = ["n"], To = "h" }.TransformAsync(Entity(("n", "Voigtländer"))))!["h"],
+                (await new Md5HashTransformer { Properties = ["n"], To = "h", Encoding = HashTextEncoding.Utf16LE }.TransformAsync(Entity(("n", "Voigtländer"))))!["h"]);
+        }
+
+        [Fact]
+        public async Task Sort_IsStable_NumericDescending_EmptyValuesLast()
+        {
+            var rows = new List<Entity>
+            {
+                Entity(("id", "a"), ("d", "3.0")),
+                Entity(("id", "b"), ("d", "14.0")),
+                Entity(("id", "c")),
+                Entity(("id", "d"), ("d", "3.0")),
+                Entity(("id", "e"), ("d", "14.0")),
+                Entity(("id", "f"), ("d", "")),
+            };
+
+            var sorted = await FromJson<SortProcessor>("""{ "$type": "sort", "by": ["d"], "descending": true, "numeric": true }""").ActAsync(rows, Context());
+
+            Assert.Equal(["b", "e", "a", "d", "c", "f"], sorted.Select(e => (string)e["id"]!));
+        }
+
+        [Fact]
+        public async Task Sort_TextAscending_OnSeveralProperties_NumbersBeforeTexts()
+        {
+            var rows = new List<Entity>
+            {
+                Entity(("k", "b"), ("n", "10")),
+                Entity(("k", "a"), ("n", "x")),
+                Entity(("k", "a"), ("n", "9")),
+                Entity(("k", "B"), ("n", "1")),
+            };
+
+            var byText = await new SortProcessor { By = ["k", "n"] }.ActAsync(rows, Context());
+            var byNumber = await new SortProcessor { By = ["n"], Numeric = true }.ActAsync(rows, Context());
+
+            // Text comparison ignores case: "b" and "B" are equal on k, so n decides ("1" before "10").
+            Assert.Equal(["a/9", "a/x", "B/1", "b/10"], byText.Select(e => $"{e["k"]}/{e["n"]}"));
+            Assert.Equal(["1", "9", "10", "x"], byNumber.Select(e => (string)e["n"]!));
+            await Assert.ThrowsAnyAsync<Exception>(() => new SortProcessor().ActAsync(rows, Context()));
+        }
 
         [Fact]
         public async Task Aggregate_AppendsAConstantOrAProperty()

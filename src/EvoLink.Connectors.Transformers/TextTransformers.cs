@@ -10,14 +10,28 @@ using Ortolan.Core.Serialization;
 
 namespace EvoLink.Connectors.Transformers
 {
+    /// <summary>Encoding of the text hashed by <see cref="Md5HashTransformer"/>.</summary>
+    public enum HashTextEncoding
+    {
+        /// <summary>UTF-8 (default, like EvoBus).</summary>
+        Utf8,
+
+        /// <summary>UTF-16 little endian: what SQL Server hashes for an nvarchar (HASHBYTES('MD5', N'...')).</summary>
+        Utf16LE,
+    }
+
     /// <summary>
     /// Port of the EvoBus <c>Md5HashTransformer</c>: MD5 (lowercase hexadecimal) of the concatenation of properties.
     /// Differences: the properties are concatenated in the configured order (EvoBus used the order of the entity), the
     /// values are converted culture-invariantly (dates "yyyy-MM-dd HH:mm:ss", numbers with '.'), so a hash can differ from
     /// the one computed by EvoBus for dates, decimals or several properties.
+    /// <para>
+    /// <see cref="Encoding"/>, <see cref="Uppercase"/> and <see cref="Prefix"/> reproduce keys computed elsewhere, for
+    /// example a SQL Server key 'EVO_' + CONVERT(nvarchar(32), HASHBYTES('MD5', nvarchar), 2): UTF-16LE, uppercase, prefix "EVO_".
+    /// </para>
     /// </summary>
     [OrtolanType("md5-hash")]
-    [Description("Calcule l'empreinte MD5 (hexadécimal minuscule) de la concaténation de propriétés.")]
+    [Description("Calcule l'empreinte MD5 (hexadécimal) de la concaténation de propriétés, avec un préfixe éventuel.")]
     public class Md5HashTransformer : TransformerModule
     {
         [Description("Propriétés concaténées, dans cet ordre.")]
@@ -29,6 +43,15 @@ namespace EvoLink.Connectors.Transformers
         [Description("Séparateur inséré entre les valeurs (vide = concaténation directe, comme EvoBus).")]
         public string Separator { get; set; } = string.Empty;
 
+        [Description("Encodage du texte haché : Utf8 (défaut, comme EvoBus) ou Utf16LE (comme HASHBYTES de SQL Server sur du nvarchar).")]
+        public HashTextEncoding Encoding { get; set; } = HashTextEncoding.Utf8;
+
+        [Description("Empreinte en hexadécimal majuscule (comme CONVERT(..., 2) de SQL Server) au lieu de minuscule.")]
+        public bool Uppercase { get; set; }
+
+        [Description("Texte placé devant l'empreinte (ex. EVO_).")]
+        public string Prefix { get; set; } = string.Empty;
+
         public override Task<Entity?> TransformAsync(Entity entity, JobContext context)
         {
             ConnectorGuard.Required(DisplayName, ("properties", Properties), ("to", To));
@@ -38,8 +61,10 @@ namespace EvoLink.Connectors.Transformers
                 throw new InvalidOperationException($"Propriété(s) à concaténer absente(s) de l'entité : {string.Join(", ", missing)}.");
 
             var concatenated = string.Join(Separator, Properties.Select(p => Helpers.Text(entity[p])));
+            var bytes = Encoding == HashTextEncoding.Utf16LE ? System.Text.Encoding.Unicode.GetBytes(concatenated) : System.Text.Encoding.UTF8.GetBytes(concatenated);
+            var hash = MD5.HashData(bytes);
 
-            entity[To] = Convert.ToHexStringLower(MD5.HashData(Encoding.UTF8.GetBytes(concatenated)));
+            entity[To] = Prefix + (Uppercase ? Convert.ToHexString(hash) : Convert.ToHexStringLower(hash));
 
             return Task.FromResult<Entity?>(entity);
         }
