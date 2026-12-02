@@ -109,6 +109,55 @@ namespace EvoLink.Connectors.DocSeries.Tests
             Assert.Contains("(id 7)", results[1].Error);
         }
 
+        [Theory]
+        [InlineData("2023-11-08", "08.11.2023")]
+        [InlineData("2023-11-08 14:30:00", "08.11.2023")]
+        [InlineData("2023-11-08T14:30:00", "08.11.2023")]
+        [InlineData("08.11.2023", "08.11.2023")]
+        [InlineData("8.11.2023", "08.11.2023")]
+        [InlineData("08/11/2023", "08.11.2023")]
+        [InlineData("20231108", "08.11.2023")]
+        [InlineData("2023-11-08T23:30:00Z", "08.11.2023")]
+        [InlineData("2023-11-08T23:30:00.0000000Z", "08.11.2023")]
+        public async Task ADateWrittenAsText_IsSentInTheDocSeriesFormat(string value, string expected)
+        {
+            var writer = new TestableDocSeriesWriter();
+            await RunAsync(writer, null, Invoice(("Numero", "F-1"), ("DateFacture", value)));
+
+            Assert.Equal(expected, Assert.Single(writer.Fake.Documents).Fields["DateFacture"]);
+        }
+
+        [Fact]
+        public async Task TheDateFormat_IsConfigurable_AndAnUnreadableDateFailsTheEntity()
+        {
+            var iso = new TestableDocSeriesWriter { DateFormat = "yyyy-MM-dd" };
+            await RunAsync(iso, null, Invoice(("Numero", "F-1"), ("DateFacture", "08.11.2023")), Invoice(("Numero", "F-2"), ("DateFacture", new DateTime(2024, 3, 1))));
+            Assert.Equal(["2023-11-08", "2024-03-01"], iso.Fake.Documents.Select(d => d.Fields["DateFacture"]).Order());
+
+            var withZone = new TestableDocSeriesWriter();
+            await RunAsync(withZone, null, Invoice(("Numero", "F-3"), ("DateFacture", "2023-11-08T12:00:00+01:00")), Invoice(("Numero", "F-5"), ("DateFacture", "2023-11-09 12:00:00 +01:00")));
+            Assert.Equal(
+                new[] { new DateTimeOffset(2023, 11, 8, 12, 0, 0, TimeSpan.FromHours(1)), new DateTimeOffset(2023, 11, 9, 12, 0, 0, TimeSpan.FromHours(1)) }
+                    .Select(d => d.LocalDateTime.ToString("dd.MM.yyyy")),
+                withZone.Fake.Documents.Select(d => d.Fields["DateFacture"]).Order());
+
+            // A UTC date after a checkpoint ("…Z" text) gives the same day as the DateTime before it.
+            var utc = new DateTime(2023, 11, 8, 23, 30, 0, DateTimeKind.Utc);
+            var roundTrip = new TestableDocSeriesWriter();
+            await RunAsync(roundTrip, null, Invoice(("Numero", "F-6"), ("DateFacture", utc)), Invoice(("Numero", "F-7"), ("DateFacture", utc.ToString("o"))));
+            Assert.All(roundTrip.Fake.Documents, d => Assert.Equal("08.11.2023", d.Fields["DateFacture"]));
+
+            var writer = new TestableDocSeriesWriter();
+            var failed = Assert.Single(await RunAsync(writer, null, Invoice(("Numero", "F-4"), ("DateFacture", "demain"))));
+            Assert.True(failed.IsFailed);
+            Assert.Contains("Champ date 'DateFacture'", failed.Error);
+            Assert.Empty(writer.Fake.Documents);
+
+            var text = new TestableDocSeriesWriter();
+            await RunAsync(text, null, Invoice(("Numero", "2023-11-08")));
+            Assert.Equal("2023-11-08", Assert.Single(text.Fake.Documents).Fields["Numero"]);
+        }
+
         [Fact]
         public async Task ListValues_AreMatchedWithTheConfiguredComparison()
         {

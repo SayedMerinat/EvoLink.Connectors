@@ -6,6 +6,15 @@ namespace EvoLink.Connectors.DocSeries
     /// <summary>Definition of a field of a content type (<c>DefField</c>).</summary>
     public sealed record DocSeriesFieldDefinition(int Id, string Name, string? Title, int FieldType, bool IsRequired = false)
     {
+        /// <summary>Text (observed on DocSeries: "Désignation").</summary>
+        public const int TextType = 0;
+
+        /// <summary>Date: sent in the format of the writer (jj.mm.aaaa, dd.MM.yyyy, by default).</summary>
+        public const int DateType = 1;
+
+        /// <summary>Number (observed on DocSeries: "Numéro").</summary>
+        public const int NumberType = 2;
+
         /// <summary>Static list, defined in the content type (values read from the document structure).</summary>
         public const int StaticListType = 3;
 
@@ -17,6 +26,7 @@ namespace EvoLink.Connectors.DocSeries
 
         public bool IsDynamicList => FieldType is ExternalTableType or InternalTableType;
         public bool IsStaticList => FieldType == StaticListType;
+        public bool IsDate => FieldType == DateType;
     }
 
     /// <summary>Document to create: content type, field values (by field name) and optional attached file.</summary>

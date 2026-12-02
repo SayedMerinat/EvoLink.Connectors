@@ -86,7 +86,7 @@ namespace EvoLink.Connectors.DocSeries
         [Description("Met l'entité en échec lorsqu'une valeur de liste est introuvable (sinon avertissement et champ non renseigné).")]
         public bool FailWhenNotFound { get; set; }
 
-        [Description("Format des dates envoyées à DocSeries.")]
+        [Description("Format des dates envoyées à DocSeries (.NET, défaut dd.MM.yyyy = jj.mm.aaaa). S'applique aux champs date, y compris quand la date arrive en texte (2023-11-08, 08.11.2023...).")]
         public string DateFormat { get; set; } = "dd.MM.yyyy";
 
         [Description("Envoie aussi les champs du type de contenu non renseignés (vides), comme EvoBus.")]
@@ -193,7 +193,8 @@ namespace EvoLink.Connectors.DocSeries
                 if (definition == null)
                 {
                     if (mapped)
-                        throw new DocSeriesRequestException($"Le champ '{fieldName}' n'existe pas dans le type de contenu '{contentType.Type.Name}'.");
+                        throw new DocSeriesRequestException($"Le champ '{fieldName}' n'existe pas dans le type de contenu '{contentType.Type.Name}'. "
+                            + $"Champs du type : {string.Join(", ", contentType.Fields.Select(f => $"'{f.Name}'{(f.Title != null && f.Title != f.Name ? $" (« {f.Title} »)" : "")} [type {f.FieldType}]"))}.");
 
                     continue;
                 }
@@ -204,6 +205,9 @@ namespace EvoLink.Connectors.DocSeries
                     context.LogDebug($"[{DisplayName}] Champ '{definition.Name}' non renseigné : valeur vide.");
                     continue;
                 }
+
+                if (definition.IsDate)
+                    text = ToDateText(definition, value, text);
 
                 if (definition.IsDynamicList || definition.IsStaticList)
                 {
@@ -225,6 +229,25 @@ namespace EvoLink.Connectors.DocSeries
                 DateTimeOffset date => date.LocalDateTime.ToString(DateFormat, CultureInfo.InvariantCulture),
                 _ => ValueConverter.ToText(value)?.Trim(),
             };
+
+        /// <summary>
+        /// Value of a date field in <see cref="DateFormat"/>: a date written as text (e.g. "2023-11-08", "08.11.2023", "20231108",
+        /// ISO with a zone) is read like everywhere in the connectors (<see cref="ValueConverter.ToDateTime"/>: a "…Z" date stays UTC,
+        /// as the DateTime it was before a checkpoint) and reformatted, because DocSeries understands no other format.
+        /// Unreadable: the entity fails.
+        /// </summary>
+        private string ToDateText(DocSeriesFieldDefinition field, object? value, string text)
+        {
+            if (value is DateTime or DateTimeOffset)
+                return text;
+
+            var date = DateTime.TryParseExact(text, DateFormat, CultureInfo.InvariantCulture, DateTimeStyles.AllowWhiteSpaces, out var exact)
+                ? exact
+                : ValueConverter.ToDateTime(text)
+                    ?? throw new DocSeriesRequestException($"Champ date '{field.Name}' : « {text} » n'est pas une date reconnue (ex. 2024-03-01, 01.03.2024 ou 2024-03-01T08:00:00).");
+
+            return date.ToString(DateFormat, CultureInfo.InvariantCulture);
+        }
 
         /// <summary>
         /// Matches a value with the items of a list field. Returns the item to write, or null when the field must be left empty.

@@ -26,12 +26,12 @@ namespace EvoLink.Connectors.DocSeries.Tests
             ContentTypes.Add(new DocSeriesContentType(1, "Facture"));
             FieldsByContentType[1] =
             [
-                new DocSeriesFieldDefinition(10, "Numero", "Numéro", 1, IsRequired: true),
-                new DocSeriesFieldDefinition(11, "DateFacture", "Date de facture", 2),
+                new DocSeriesFieldDefinition(10, "Numero", "Numéro", DocSeriesFieldDefinition.TextType, IsRequired: true),
+                new DocSeriesFieldDefinition(11, "DateFacture", "Date de facture", DocSeriesFieldDefinition.DateType),
                 new DocSeriesFieldDefinition(12, "Fournisseur", "Fournisseur", DocSeriesFieldDefinition.InternalTableType),
                 new DocSeriesFieldDefinition(13, "Pays", "Pays", DocSeriesFieldDefinition.ExternalTableType),
                 new DocSeriesFieldDefinition(14, "Statut", "Statut", DocSeriesFieldDefinition.StaticListType),
-                new DocSeriesFieldDefinition(15, "Montant", "Montant", 5),
+                new DocSeriesFieldDefinition(15, "Montant", "Montant", DocSeriesFieldDefinition.NumberType),
             ];
             Lists[12] = ["ACME SA", "Globex Sàrl"];
             Lists[13] = ["Suisse", "France"];

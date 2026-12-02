@@ -32,8 +32,14 @@ Les 347 tests passent sur des passerelles simulées (SQLite réel pour SQL, et S
 se chargent ensemble (68 types de modules) et une synchronisation SQL, une chaîne de transformers et l'échec propre d'une
 connexion M-Files (classé « source inaccessible ») ont été exécutés. Les connecteurs Odoo et SQL ont été essayés sur une
 instance Odoo 17 de développement (export de 369 714 articles, import de contacts, voir [docs/ODOOTOOLBOX.md](docs/ODOOTOOLBOX.md)).
-**Aucun appel n'a encore été fait contre un vrai coffre M-Files ni un vrai serveur DocSeries** : à valider sur des environnements de test
-(points précis listés dans les commentaires des passerelles `ComMFilesGateway`, `OdooJsonRpcClient`, `DocSeriesGateway`).
+**Aucun appel n'a encore été fait contre un vrai coffre M-Files** : à valider sur un environnement de test (points précis listés dans
+les commentaires des passerelles `ComMFilesGateway`, `OdooJsonRpcClient`, `DocSeriesGateway`).
+
+`docseries-writer` a été essayé sur un serveur DocSeries de développement. Observé : `content-type/list` ne renvoie que les types
+sur lesquels l'utilisateur a des droits (le message « introuvable » liste ceux qu'il voit), et les types de champ sont 0 = texte,
+1 = date, 2 = nombre, 3 = liste statique, 4 = table externe, 6 = table interne. Une date doit être envoyée au format `dateFormat`
+(défaut `dd.MM.yyyy`, jj.mm.aaaa) : une date écrite en texte (`2023-11-08`, `08.11.2023`, ISO avec heure...) est relue et
+reformatée, une valeur illisible met l'entité en échec.
 
 Différences de comportement volontaires avec EvoBus à connaître pour une migration : `md5-hash` (ordre et format des
 valeurs, le hash peut différer), `file-info` (`FILE-ExcludedName`, `FILE-NumberParentFolders`, `FILE-ReadableSize`),
