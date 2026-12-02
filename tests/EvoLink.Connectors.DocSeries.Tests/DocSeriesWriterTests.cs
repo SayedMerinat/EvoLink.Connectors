@@ -94,6 +94,22 @@ namespace EvoLink.Connectors.DocSeries.Tests
         }
 
         [Fact]
+        public async Task ContentType_IgnoresInvisibleDifferences_AndAnUnknownOneListsTheTypesReturned()
+        {
+            var writer = new TestableDocSeriesWriter();
+            writer.Fake.ContentTypes.Add(new DocSeriesContentType(7, "Documents de société "));
+            writer.Fake.FieldsByContentType[7] = [];
+
+            var results = await RunAsync(writer, null, Invoice(("DocType", "documents  de société")), Invoice(("DocType", "Documents classés")));
+
+            Assert.Equal(SyncResult.Created, results[0].SyncResult);
+            Assert.True(results[1].IsFailed);
+            Assert.Contains("introuvable pour l'utilisateur 'ortolan'", results[1].Error);
+            Assert.Contains("'Facture' (id 1)", results[1].Error);
+            Assert.Contains("(id 7)", results[1].Error);
+        }
+
+        [Fact]
         public async Task ListValues_AreMatchedWithTheConfiguredComparison()
         {
             var equals = new TestableDocSeriesWriter { ListItemIgnoreCase = true };

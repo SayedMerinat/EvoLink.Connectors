@@ -158,11 +158,21 @@ namespace EvoLink.Connectors.DocSeries
             => GetOrAddAsync(_contentTypes, nameOrId, async () =>
             {
                 var type = _availableContentTypes.FirstOrDefault(t => string.Equals(t.Name, nameOrId, StringComparison.OrdinalIgnoreCase))
+                    ?? _availableContentTypes.FirstOrDefault(t => string.Equals(NormalizeName(t.Name), NormalizeName(nameOrId), StringComparison.OrdinalIgnoreCase))
                     ?? (int.TryParse(nameOrId, NumberStyles.Integer, CultureInfo.InvariantCulture, out var id) ? _availableContentTypes.FirstOrDefault(t => t.Id == id) : null)
-                    ?? throw new DocSeriesRequestException($"Type de contenu DocSeries '{nameOrId}' introuvable.");
+                    ?? throw new DocSeriesRequestException(
+                        $"Type de contenu DocSeries '{nameOrId}' introuvable pour l'utilisateur '{Username}'. "
+                        + (_availableContentTypes.Count == 0
+                            ? "DocSeries ne renvoie aucun type de contenu pour cet utilisateur (droits ?)."
+                            : $"Types renvoyés ({_availableContentTypes.Count}) : {string.Join(", ", _availableContentTypes.Select(t => $"'{t.Name}' (id {t.Id})"))}."));
 
                 return new ContentTypeInfo(type, await Gateway.GetFieldsAsync(type.Id));
             });
+
+        /// <summary>Name compared without the differences invisible on screen: Unicode form (é composed or not), non-breaking and repeated spaces.</summary>
+        private static string NormalizeName(string? name)
+            => string.Join(' ', (name ?? string.Empty).Normalize(System.Text.NormalizationForm.FormC)
+                .Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
 
         private async Task<Dictionary<string, string>> BuildFieldsAsync(Entity entity, ContentTypeInfo contentType, JobContext context)
         {
