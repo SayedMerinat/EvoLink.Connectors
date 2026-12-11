@@ -126,6 +126,15 @@ namespace EvoLink.Connectors.Sql
 
         /// <summary>True when the last failure broke the connection (the database is unreachable rather than the record refused).</summary>
         bool IsConnectionBroken { get; }
+
+        /// <summary>
+        /// A transaction was begun and the database ended it on its own: SQL Server rolls back the whole transaction on some errors
+        /// (full transaction log, deadlock, ROLLBACK in a trigger, error with XACT_ABORT). Everything written in it is lost.
+        /// </summary>
+        bool IsTransactionAborted { get; }
+
+        /// <summary>Error of the command that made the database roll the transaction back, when it went through this gateway.</summary>
+        Exception? TransactionAbortCause { get; }
     }
 
     /// <summary>
@@ -143,6 +152,21 @@ namespace EvoLink.Connectors.Sql
         public SqlDialect Dialect { get; }
 
         public bool IsConnectionBroken => _connection is not { State: ConnectionState.Open };
+
+        // A transaction completed behind our back (rolled back by the server) no longer has a connection ("zombie" for SqlClient).
+        // MySql.Data keeps it: a deadlock (1213) rolls the whole transaction back, which is noted when the error goes by.
+        public bool IsTransactionAborted => _transaction != null && (_aborted || _transaction.Connection == null);
+
+        private bool _aborted;
+
+        public Exception? TransactionAbortCause { get; private set; }
+
+        /// <summary>
+        /// Errors after which MySQL (InnoDB) has rolled back the whole transaction, not only the statement:
+        /// 1213 = deadlock, 1180/1181 = commit / rollback failure.
+        /// </summary>
+        private static bool RollsBackTheTransaction(DbException ex)
+            => ex is MySqlException { Number: 1213 or 1180 or 1181 };
 
         public DbSqlGateway(SqlEngine engine, string connectionString, int commandTimeoutSeconds)
         {
@@ -184,6 +208,8 @@ namespace EvoLink.Connectors.Sql
             await _transaction.CommitAsync(cancellationToken);
             await _transaction.DisposeAsync();
             _transaction = null;
+            _aborted = false;
+            TransactionAbortCause = null;
         }
 
         public Task<List<Dictionary<string, object?>>> QueryAsync(string sql, IReadOnlyList<object?> parameters, CancellationToken cancellationToken)
@@ -231,6 +257,11 @@ namespace EvoLink.Connectors.Sql
 
             try
             {
+                // Never run on a transaction the database rolled back: SqlClient would silently drop it and the command would be
+                // committed on its own (autocommit), e.g. an operation that was waiting for the lock when another one failed.
+                if (IsTransactionAborted)
+                    throw new InvalidOperationException("La transaction a été annulée par la base : aucune autre commande n'est exécutée.", TransactionAbortCause);
+
                 await using var command = _connection!.CreateCommand();
                 command.CommandText = sql;
                 command.CommandTimeout = _commandTimeout;
@@ -244,7 +275,17 @@ namespace EvoLink.Connectors.Sql
                     command.Parameters.Add(parameter);
                 }
 
-                return await action(command);
+                try
+                {
+                    return await action(command);
+                }
+                catch (DbException ex) when (_transaction != null && (RollsBackTheTransaction(ex) || _transaction.Connection == null))
+                {
+                    // Kept to explain every following failure (the other operations, the commit) by the real cause.
+                    _aborted = true;
+                    TransactionAbortCause ??= ex;
+                    throw;
+                }
             }
             finally
             {
@@ -258,15 +299,19 @@ namespace EvoLink.Connectors.Sql
             {
                 try
                 {
-                    await _transaction.RollbackAsync();
+                    // Already rolled back by the server: nothing left to roll back (RollbackAsync would throw).
+                    if (!IsTransactionAborted)
+                        await _transaction.RollbackAsync();
                 }
-                catch (DbException)
+                catch (Exception ex) when (ex is DbException or InvalidOperationException)
                 {
-                    // The transaction may already be rolled back by the server.
+                    // The transaction may already be rolled back by the server, or the connection lost.
                 }
 
                 await _transaction.DisposeAsync();
                 _transaction = null;
+                _aborted = false;
+                TransactionAbortCause = null;
             }
 
             if (_connection != null)

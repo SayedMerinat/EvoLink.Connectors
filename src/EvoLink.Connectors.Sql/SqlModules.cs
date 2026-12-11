@@ -3,6 +3,7 @@ using System.Data.Common;
 using System.Globalization;
 using EvoLink.Connectors.Common;
 using Newtonsoft.Json;
+using Ortolan.Core.Exceptions;
 using Ortolan.Core.Models;
 using Ortolan.Core.Modules;
 using Ortolan.Core.Pipeline;
@@ -417,7 +418,17 @@ namespace EvoLink.Connectors.Sql
         }
 
         protected override Task CommitAsync(JobContext context)
-            => UseTransaction ? _gateway!.CommitAsync(context.CancellationToken) : Task.CompletedTask;
+        {
+            if (!UseTransaction)
+                return Task.CompletedTask;
+
+            // Rolled back by the database during an operation whose error was not seen here (e.g. on a read). A lost connection
+            // also ends the transaction: it keeps its own diagnosis (target unavailable) from the commit.
+            if (_gateway!.IsTransactionAborted && !_gateway.IsConnectionBroken)
+                throw TransactionAborted(null);
+
+            return _gateway.CommitAsync(context.CancellationToken);
+        }
 
         protected override async Task CloseAsync(JobContext context)
         {
@@ -478,10 +489,29 @@ namespace EvoLink.Connectors.Sql
             {
                 await command();
             }
+            catch (Exception ex) when (ex is (DbException or InvalidOperationException) && UseTransaction && _gateway!.IsTransactionAborted && !_gateway.IsConnectionBroken)
+            {
+                // Not the failure of one record: the database rolled back everything this module wrote. Stopping here (the stage
+                // fails) rather than going on with a dead transaction, whose commit would fail with an obscure message.
+                throw TransactionAborted(ex);
+            }
             catch (DbException ex) when (!_gateway!.IsConnectionBroken && !ex.IsTransient)
             {
                 throw new SqlRecordException(ex.Message, ex);
             }
+        }
+
+        /// <summary>The database rolled back the transaction of this module: nothing it wrote is kept.</summary>
+        private TargetUnavailableException TransactionAborted(Exception? error)
+        {
+            // The first error is the cause (log full, deadlock...); the next operations only find the transaction dead.
+            var cause = _gateway?.TransactionAbortCause ?? error;
+            return new(DisplayName,
+                $"[{DisplayName}] La base a annulé toute la transaction sur '{Table}'{(cause == null ? "" : $" après l'erreur : {cause.Message}")}. " +
+                "Aucune modification de ce module n'a été enregistrée (celles déjà faites sont annulées aussi) ; le job doit être rejoué une fois la cause corrigée (une relance automatique, si elle est configurée, réessaie tout le module). " +
+                "Causes fréquentes : journal de transactions plein (LOG_BACKUP : sauvegarder le journal ou passer la base en récupération simple), " +
+                "blocage entre deux transactions (deadlock), annulation par un trigger.",
+                cause);
         }
 
         private async Task Guard(Func<Task> action)

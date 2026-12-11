@@ -165,6 +165,59 @@ namespace EvoLink.Connectors.Sql.Tests
         }
 
         /// <summary>
+        /// SQL Server rolls back the whole transaction on some errors (full transaction log "LOG_BACKUP", deadlock...): the module
+        /// must not count it as the failure of one record and go on with a dead transaction, whose commit then failed with
+        /// "SqlTransaction est terminé". A ROLLBACK in a trigger ends the transaction the same way.
+        /// </summary>
+        [SkippableTheory]
+        [InlineData(1)]
+        [InlineData(4)]
+        public async Task ATransactionRolledBackByTheServer_FailsTheModuleWithAClearMessage_AndKeepsNothing(int parallelism)
+        {
+            Skip.IfNot(_available, "SQL Server LocalDB indisponible sur cette machine.");
+
+            Execute(_database, "CREATE TABLE dbo.my_products (id BIGINT PRIMARY KEY, name NVARCHAR(100)); INSERT dbo.my_products VALUES (1, N'Avant'), (2, N'Autre')");
+            Execute(_database, """
+                CREATE TRIGGER dbo.simulate_full_log ON dbo.my_products AFTER UPDATE AS
+                BEGIN
+                    IF EXISTS (SELECT 1 FROM inserted WHERE name = N'boom')
+                    BEGIN
+                        ROLLBACK TRANSACTION;
+                        THROW 50000, N'journal plein (simulé)', 1;
+                    END
+                END
+                """);
+
+            var source = new List<Entity>
+            {
+                new() { ["id"] = 3L, ["name"] = "Nouveau" },
+                new() { ["id"] = 1L, ["name"] = "boom" },
+                new() { ["id"] = 2L, ["name"] = "Modifié" },
+            };
+
+            // Operations waiting for the connection when the transaction is rolled back must not be written on their own (autocommit).
+            source.AddRange(Enumerable.Range(10, 30).Select(i => new Entity { ["id"] = (long)i, ["name"] = $"Ligne {i}" }));
+
+            var error = await Assert.ThrowsAsync<Ortolan.Core.Exceptions.TargetUnavailableException>(
+                () => Synchroniser(s => { s.UseTransaction = true; s.MaxDegreeOfParallelism = parallelism; }).ActAsync(source, Context()));
+
+            Assert.Contains("a annulé toute la transaction", error.Message);
+            Assert.Contains("journal plein (simulé)", error.Message);
+            Assert.DoesNotContain("SqlTransaction", error.Message);
+
+            // Nothing kept: neither the row created before the error, nor the updates.
+            Assert.Equal(2, Execute(_database, "SELECT COUNT(*) FROM dbo.my_products"));
+            Assert.Equal("Avant", Execute(_database, "SELECT name FROM dbo.my_products WHERE id = 1"));
+            Assert.Equal("Autre", Execute(_database, "SELECT name FROM dbo.my_products WHERE id = 2"));
+
+            // Without the failing value, the same synchronisation goes through.
+            source[1]["name"] = "Après";
+            var output = await Synchroniser(s => s.UseTransaction = true).ActAsync(source, Context());
+            Assert.DoesNotContain(output, e => e.IsFailed);
+            Assert.Equal(source.Count, Execute(_database, "SELECT COUNT(*) FROM dbo.my_products"));
+        }
+
+        /// <summary>
         /// A value of several tens of MB (html_field_history of a knowledge.article reaches 285 MB) is read in one pass:
         /// read asynchronously without SequentialAccess, SqlClient re-reads the value from its start at each network packet,
         /// and the reading of the target took hours.
